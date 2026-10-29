@@ -6,6 +6,11 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${API_GATEWAY_HTTP_HOST_PORT:-8080}:8080"
+    environment:
+      AUTH_SERVICE_URL: http://auth-service:8080/api/v1
+      RISK_SERVICE_URL: http://risk-service:8080/api/v1
+      REDIS_URL: redis://auth-redis:6379
+      REDIS_PASSWORD: ${AUTH_REDIS_PASSWORD:-admin}
     depends_on:
       - auth-service
       - risk-service
@@ -20,13 +25,17 @@ services:
     ports:
       - "127.0.0.1:${AUTH_SERVICE_HOST_PORT:-8081}:8080"
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
-      POSTGRES_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-postgres}
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-secret}
+      POSTGRES_USER: ${AUTH_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-admin}
+      POSTGRES_URL: jdbc:postgresql://auth-db:5432/postgres
+      REDIS_URL: redis://auth-redis:6379
+      REDIS_PASSWORD: ${AUTH_REDIS_PASSWORD:-admin}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
       auth-db:
+        condition: service_healthy
       auth-redis:
+        condition: service_started
       kafka-init:
         condition: service_completed_successfully
     volumes:
@@ -35,31 +44,46 @@ services:
       - backend
 
   risk-service:
-    image: kekishev/dv01-core-service:latest
+    image: kekishev/dv01-risk-service:latest
     ports:
       - "127.0.0.1:${CORE_SERVICE_HOST_PORT:-8082}:8080"
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
-      POSTGRES_URL: jdbc:postgresql://db:5433/${POSTGRES_DB:-postgres}
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-secret}
+      POSTGRES_USER: ${RISK_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${RISK_DB_PASSWORD:-admin}
+      POSTGRES_DB: jdbc:postgresql://risk-db:5432/risk_db
+      # risk-service's application.properties uses keys Quarkus ignores
+      # (quarkus.datasource.jdbc.username/password, quarkus.flyway.migrate-at-startup);
+      # set the real keys directly until that is fixed.
+      QUARKUS_DATASOURCE_USERNAME: ${RISK_DB_USER:-postgres}
+      QUARKUS_DATASOURCE_PASSWORD: ${RISK_DB_PASSWORD:-admin}
+      QUARKUS_FLYWAY_MIGRATE_AT_START: "true"
+      REDIS_URL: redis://risk-redis:6379
+      REDIS_PASSWORD: ${RISK_REDIS_PASSWORD:-admin}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
       risk-db:
+        condition: service_healthy
+      risk-redis:
+        condition: service_started
       kafka-init:
         condition: service_completed_successfully
     networks:
       - backend
 
   parsing-service:
-    image: kekishev/athlete-link-game-service:latest
+    image: kekishev/dv01-parsing-service:latest
     ports:
       - "127.0.0.1:${GAME_SERVICE_HOST_PORT:-8083}:8080"
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
-      POSTGRES_URL: jdbc:postgresql://db:5434/${POSTGRES_DB:-postgres}
+      POSTGRES_USER: ${PARSING_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${PARSING_DB_PASSWORD:-admin}
+      POSTGRES_DB: jdbc:postgresql://parsing-db:5432/parsing_db
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
       parsing-db:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
     networks:
       - backend
 
@@ -120,11 +144,9 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic user.changes --partitions 3 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic notification.messages.requested --partitions 3 --replication-factor 1
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic game.submit.rounds --partitions 3 --replication-factor 1
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic game.close.requests --partitions 3 --replication-factor 1
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic game.replies --partitions 3 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic parsing.requests --partitions 3 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic parsing.results --partitions 3 --replication-factor 1
     depends_on:
       kafka:
         condition: service_healthy
@@ -146,8 +168,8 @@ services:
   risk-redis:
     image: redis:8-alpine
     environment:
-      REDISCLI_AUTH: ${AUTH_REDIS_PASSWORD:-admin}
-    command: ["redis-server", "--requirepass", "${AUTH_REDIS_PASSWORD:-admin}"]
+      REDISCLI_AUTH: ${RISK_REDIS_PASSWORD:-admin}
+    command: ["redis-server", "--requirepass", "${RISK_REDIS_PASSWORD:-admin}"]
     ports:
       - "127.0.0.1:6380:6379"
     volumes:
@@ -163,8 +185,13 @@ services:
       - auth-db-data:/var/lib/postgresql/data
     environment:
       POSTGRES_DB: postgres
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_USER: ${AUTH_DB_USER:-postgres}
       POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-admin}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     networks:
       - backend
 
@@ -172,12 +199,17 @@ services:
     image: postgres:17
     environment:
       POSTGRES_DB: risk_db
-      POSTGRES_USER: ${GAME_DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${GAME_DB_PASSWORD:-admin}
+      POSTGRES_USER: ${RISK_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${RISK_DB_PASSWORD:-admin}
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
       - risk-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     networks:
       - backend
 
@@ -185,12 +217,17 @@ services:
     image: postgres:17
     environment:
       POSTGRES_DB: parsing_db
-      POSTGRES_USER: ${CORE_DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${CORE_DB_PASSWORD:-admin}
+      POSTGRES_USER: ${PARSING_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${PARSING_DB_PASSWORD:-admin}
     ports:
       - "127.0.0.1:5434:5432"
     volumes:
       - parsing-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     networks:
       - backend
 
