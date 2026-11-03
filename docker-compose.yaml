@@ -2,7 +2,7 @@ name: dv01-backend
 
 services:
   api-gateway:
-    image: kekishev/dv01-api-gateway:latest
+    image: kekishev/stock-calculator-api-gateway:latest
     restart: unless-stopped
     ports:
       - "127.0.0.1:${API_GATEWAY_HTTP_HOST_PORT:-8080}:8080"
@@ -21,7 +21,7 @@ services:
       - backend
 
   auth-service:
-    image: kekishev/dv01-auth-service:latest
+    image: kekishev/stock-calculator-auth-service:latest
     ports:
       - "127.0.0.1:${AUTH_SERVICE_HOST_PORT:-8081}:8080"
     environment:
@@ -44,7 +44,7 @@ services:
       - backend
 
   risk-service:
-    image: kekishev/dv01-risk-service:latest
+    image: kekishev/stock-calculator-risk-metric-service:latest
     ports:
       - "127.0.0.1:${CORE_SERVICE_HOST_PORT:-8082}:8080"
     environment:
@@ -71,7 +71,7 @@ services:
       - backend
 
   parsing-service:
-    image: kekishev/dv01-parsing-service:latest
+    image: kekishev/stock-calculator-parsing-service:latest
     ports:
       - "127.0.0.1:${GAME_SERVICE_HOST_PORT:-8083}:8080"
     environment:
