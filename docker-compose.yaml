@@ -9,6 +9,8 @@ services:
     environment:
       AUTH_SERVICE_URL: http://auth-service:8080/api/v1
       RISK_SERVICE_URL: http://risk-service:8080/api/v1
+      # Without it the gateway sends /api/v1/snapshot/** and the parsing docs to localhost:8083 of its own container
+      PARSING_SERVICE_URL: http://parsing-service:8080/api/v1
       REDIS_URL: redis://auth-redis:6379
       REDIS_PASSWORD: ${AUTH_REDIS_PASSWORD:-admin}
     depends_on:
