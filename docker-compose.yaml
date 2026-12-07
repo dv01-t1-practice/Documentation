@@ -114,7 +114,9 @@ services:
       kafka-init:
         condition: service_completed_successfully
     volumes:
-      - notification-logs:/logs/athletelink
+      # The image runs as user 10001 and has /logs of that user, so a new volume mounted there gets the same owner. A
+      # volume mounted at /logs/athletelink belongs to root, and the service cannot write its log file
+      - notification-logs:/logs
     networks:
       - backend
 
