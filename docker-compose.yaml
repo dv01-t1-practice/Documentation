@@ -1,8 +1,8 @@
 name: dv01-backend
 
-# Ports are published only on 127.0.0.1 and do not overlap the ports of AthleteLink, which runs on the same server.
-# Both projects share 4 GB of memory: every container has a memory limit, and oom_score_adj makes the kernel kill
-# processes of DV01 before those of AthleteLink if the server runs out of memory.
+# Ports are published only on 127.0.0.1 and do not overlap the ports of AthleteLink, which can run on the same server.
+# The server has 4 GB of memory: every container has a memory limit, and oom_score_adj makes the kernel kill processes
+# of DV01 before those of other projects if the server runs out of memory.
 # Native services size their heap by the memory limit of the container
 services:
   api-gateway:
@@ -19,11 +19,14 @@ services:
       PARSING_SERVICE_URL: http://parsing-service:8080/api/v1
       REDIS_URL: redis://auth-redis:6379
       REDIS_PASSWORD: ${AUTH_REDIS_PASSWORD:-admin}
+      # The origin of the frontend. Browsers send Origin with every POST, PUT and DELETE, even to their own origin, and
+      # behind nginx the gateway sees http, so it cannot tell such a request is same-origin: an origin missing here gets
+      # 403 "CORS Rejected - Invalid origin". The default of the gateway allows only localhost, for the dev server
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://89.30.197.37}
     depends_on:
       - auth-service
       - risk-service
       - parsing-service
-      - notification-service
       - auth-redis
     networks:
       - backend
@@ -41,14 +44,11 @@ services:
       POSTGRES_URL: jdbc:postgresql://auth-db:5432/postgres
       REDIS_URL: redis://auth-redis:6379
       REDIS_PASSWORD: ${AUTH_REDIS_PASSWORD:-admin}
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
       auth-db:
         condition: service_healthy
       auth-redis:
         condition: service_started
-      kafka-init:
-        condition: service_completed_successfully
     volumes:
       - auth-logs:/logs
     networks:
@@ -98,28 +98,6 @@ services:
     networks:
       - backend
 
-  notification-service:
-    image: kekishev/athlete-link-notification-service:latest
-    restart: unless-stopped
-    mem_limit: 128m
-    oom_score_adj: 500
-    ports:
-      - "127.0.0.1:${NOTIFICATION_SERVICE_HOST_PORT:-8094}:8080"
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
-      EMAIL_ADDRESS: ${EMAIL_ADDRESS}
-      EMAIL_PASSWORD: ${EMAIL_PASSWORD}
-      EMAIL_SENDER_ADDRESS: ${EMAIL_SENDER_ADDRESS}
-    depends_on:
-      kafka-init:
-        condition: service_completed_successfully
-    volumes:
-      # The image runs as user 10001 and has /logs of that user, so a new volume mounted there gets the same owner. A
-      # volume mounted at /logs/athletelink belongs to root, and the service cannot write its log file
-      - notification-logs:/logs
-    networks:
-      - backend
-
   kafka:
     image: apache/kafka:4.1.2
     restart: unless-stopped
@@ -129,7 +107,7 @@ services:
     ports:
       - "127.0.0.1:${KAFKA_HOST_PORT:-9094}:9092"
     environment:
-      # The default heap is 1 GB: too much for a broker with three topics on a server with 4 GB of memory
+      # The default heap is 1 GB: too much for a broker with two topics on a server with 4 GB of memory
       KAFKA_HEAP_OPTS: -Xms128m -Xmx128m
       KAFKA_JVM_PERFORMANCE_OPTS: -server -XX:+UseSerialGC -Djava.awt.headless=true
       # The log cleaner takes its dedupe buffer from the heap when it starts: 128 MB by default
@@ -176,7 +154,6 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic notification.messages.requested --partitions 3 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic parsing.requests --partitions 3 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic parsing.results --partitions 3 --replication-factor 1
     depends_on:
@@ -278,6 +255,17 @@ services:
     networks:
       - backend
 
+  # Host nginx serves the frontend at https://89.30.197.37/ and passes /api/ to the gateway
+  # (/etc/nginx/snippets/projects/dv01.conf). The image is built for the root of the host: the Dockerfile of the frontend
+  # repo takes the base path / and an empty API URL by default, so the app calls the gateway on the host of the page
+  frontend:
+    image: tr0f1mka/dv01calc-frontend:latest
+    restart: unless-stopped
+    mem_limit: 32m
+    oom_score_adj: 500
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-8095}:80"
+
 networks:
   backend:
 
@@ -289,4 +277,3 @@ volumes:
   kafka-data:
   parsing-db-data:
   risk-db-data:
-  notification-logs:
