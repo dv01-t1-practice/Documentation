@@ -257,9 +257,10 @@ services:
 
   # Host nginx serves the frontend at https://89.30.197.37/ and passes /api/ to the gateway
   # (/etc/nginx/snippets/projects/dv01.conf). The image is built for the root of the host: the Dockerfile of the frontend
-  # repo takes the base path / and an empty API URL by default, so the app calls the gateway on the host of the page
+  # repo takes the base path / and an empty API URL by default, so the app calls the gateway on the host of the page.
+  # CI of the frontend repo pushes the image from main
   frontend:
-    image: tr0f1mka/dv01calc-frontend:latest
+    image: kekishev/stock-calculator-frontend:latest
     restart: unless-stopped
     mem_limit: 32m
     oom_score_adj: 500
