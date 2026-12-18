@@ -1,0 +1,2 @@
+# Scripts run on Linux servers: they keep LF on Windows checkouts too
+*.sh text eol=lf

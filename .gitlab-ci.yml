@@ -1,0 +1,28 @@
+# Pipeline of the documentation repo.
+# On main a change of docker-compose.yaml or seed.sh is copied to /projects/dv01 of the server, and the containers whose
+# configuration has changed are recreated. Only images the server does not have are pulled: each service deploys its
+# own image from its repo. .env with the passwords exists only on the server.
+# Variables of the GitLab group: SSH_REMOTE_HOST and SSH_PRIVATE_KEY (a key root of the server accepts)
+stages:
+  - deploy
+
+deploy-job:
+  stage: deploy
+  image: alpine:3.22
+  before_script:
+    - apk add --no-cache openssh-client
+    - mkdir -p ~/.ssh
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+    - chmod 600 ~/.ssh/id_ed25519
+    - printf 'Host *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n' > ~/.ssh/config
+  script:
+    - scp -i ~/.ssh/id_ed25519 docker-compose.yaml seed.sh root@$SSH_REMOTE_HOST:/projects/dv01/
+    # seed.sh is not run here: it is needed only for fresh databases
+    - >
+      ssh -i ~/.ssh/id_ed25519 root@$SSH_REMOTE_HOST
+      "cd /projects/dv01 && chmod +x seed.sh && docker compose up -d --remove-orphans"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - docker-compose.yaml
+        - seed.sh

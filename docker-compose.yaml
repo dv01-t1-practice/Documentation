@@ -1,11 +1,17 @@
 name: dv01-backend
 
+# Ports are published only on 127.0.0.1 and do not overlap the ports of AthleteLink, which can run on the same server.
+# The server has 4 GB of memory: every container has a memory limit, and oom_score_adj makes the kernel kill processes
+# of DV01 before those of other projects if the server runs out of memory.
+# Native services size their heap by the memory limit of the container
 services:
   api-gateway:
     image: kekishev/stock-calculator-api-gateway:latest
     restart: unless-stopped
+    mem_limit: 96m
+    oom_score_adj: 500
     ports:
-      - "127.0.0.1:${API_GATEWAY_HTTP_HOST_PORT:-8080}:8080"
+      - "127.0.0.1:${API_GATEWAY_HTTP_HOST_PORT:-8090}:8080"
     environment:
       AUTH_SERVICE_URL: http://auth-service:8080/api/v1
       RISK_SERVICE_URL: http://risk-service:8080/api/v1
@@ -13,33 +19,36 @@ services:
       PARSING_SERVICE_URL: http://parsing-service:8080/api/v1
       REDIS_URL: redis://auth-redis:6379
       REDIS_PASSWORD: ${AUTH_REDIS_PASSWORD:-admin}
+      # The origin of the frontend. Browsers send Origin with every POST, PUT and DELETE, even to their own origin, and
+      # behind nginx the gateway sees http, so it cannot tell such a request is same-origin: an origin missing here gets
+      # 403 "CORS Rejected - Invalid origin". The default of the gateway allows only localhost, for the dev server
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://89.30.197.37}
     depends_on:
       - auth-service
       - risk-service
       - parsing-service
-      - notification-service
       - auth-redis
     networks:
       - backend
 
   auth-service:
     image: kekishev/stock-calculator-auth-service:latest
+    restart: unless-stopped
+    mem_limit: 128m
+    oom_score_adj: 500
     ports:
-      - "127.0.0.1:${AUTH_SERVICE_HOST_PORT:-8081}:8080"
+      - "127.0.0.1:${AUTH_SERVICE_HOST_PORT:-8091}:8080"
     environment:
       POSTGRES_USER: ${AUTH_DB_USER:-postgres}
       POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-admin}
       POSTGRES_URL: jdbc:postgresql://auth-db:5432/postgres
       REDIS_URL: redis://auth-redis:6379
       REDIS_PASSWORD: ${AUTH_REDIS_PASSWORD:-admin}
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
       auth-db:
         condition: service_healthy
       auth-redis:
         condition: service_started
-      kafka-init:
-        condition: service_completed_successfully
     volumes:
       - auth-logs:/logs
     networks:
@@ -47,18 +56,15 @@ services:
 
   risk-service:
     image: kekishev/stock-calculator-risk-metric-service:latest
+    restart: unless-stopped
+    mem_limit: 160m
+    oom_score_adj: 500
     ports:
-      - "127.0.0.1:${CORE_SERVICE_HOST_PORT:-8082}:8080"
+      - "127.0.0.1:${RISK_SERVICE_HOST_PORT:-8092}:8080"
     environment:
       POSTGRES_USER: ${RISK_DB_USER:-postgres}
       POSTGRES_PASSWORD: ${RISK_DB_PASSWORD:-admin}
       POSTGRES_DB: jdbc:postgresql://risk-db:5432/risk_db
-      # risk-service's application.properties uses keys Quarkus ignores
-      # (quarkus.datasource.jdbc.username/password, quarkus.flyway.migrate-at-startup);
-      # set the real keys directly until that is fixed.
-      QUARKUS_DATASOURCE_USERNAME: ${RISK_DB_USER:-postgres}
-      QUARKUS_DATASOURCE_PASSWORD: ${RISK_DB_PASSWORD:-admin}
-      QUARKUS_FLYWAY_MIGRATE_AT_START: "true"
       REDIS_URL: redis://risk-redis:6379
       REDIS_PASSWORD: ${RISK_REDIS_PASSWORD:-admin}
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
@@ -74,8 +80,11 @@ services:
 
   parsing-service:
     image: kekishev/stock-calculator-parsing-service:latest
+    restart: unless-stopped
+    mem_limit: 160m
+    oom_score_adj: 500
     ports:
-      - "127.0.0.1:${GAME_SERVICE_HOST_PORT:-8083}:8080"
+      - "127.0.0.1:${PARSING_SERVICE_HOST_PORT:-8093}:8080"
     environment:
       POSTGRES_USER: ${PARSING_DB_USER:-postgres}
       POSTGRES_PASSWORD: ${PARSING_DB_PASSWORD:-admin}
@@ -89,33 +98,24 @@ services:
     networks:
       - backend
 
-  notification-service:
-    image: kekishev/athlete-link-notification-service:latest
-    ports:
-      - "127.0.0.1:${NOTIFICATION_SERVICE_HOST_PORT:-8084}:8080"
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
-      EMAIL_ADDRESS: ${EMAIL_ADDRESS}
-      EMAIL_PASSWORD: ${EMAIL_PASSWORD}
-      EMAIL_SENDER_ADDRESS: ${EMAIL_SENDER_ADDRESS}
-    depends_on:
-      kafka-init:
-        condition: service_completed_successfully
-    volumes:
-      - notification-logs:/logs/athletelink
-    networks:
-      - backend
-
   kafka:
     image: apache/kafka:4.1.2
+    restart: unless-stopped
+    mem_limit: 448m
+    oom_score_adj: 500
     hostname: kafka
     ports:
-      - "127.0.0.1:${KAFKA_HOST_PORT:-9092}:9092"
+      - "127.0.0.1:${KAFKA_HOST_PORT:-9094}:9092"
     environment:
+      # The default heap is 1 GB: too much for a broker with two topics on a server with 4 GB of memory
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx128m
+      KAFKA_JVM_PERFORMANCE_OPTS: -server -XX:+UseSerialGC -Djava.awt.headless=true
+      # The log cleaner takes its dedupe buffer from the heap when it starts: 128 MB by default
+      KAFKA_LOG_CLEANER_DEDUPE_BUFFER_SIZE: "16777216"
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://:19092,PLAINTEXT_HOST://:9092,CONTROLLER://:29093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092,PLAINTEXT_HOST://localhost:${KAFKA_HOST_PORT:-9092}
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092,PLAINTEXT_HOST://localhost:${KAFKA_HOST_PORT:-9094}
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
@@ -133,20 +133,27 @@ services:
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 >/dev/null 2>&1"]
-      interval: 10s
-      timeout: 10s
-      retries: 12
-      start_period: 30s
+      # A port check instead of a Kafka CLI: the CLI starts a JVM in this container at every check. kafka-topics.sh in
+      # kafka-init waits itself till the broker answers
+      test: ["CMD-SHELL", "nc -z localhost 19092"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+      start_interval: 2s
     networks:
       - backend
 
   kafka-init:
     image: apache/kafka:4.1.2
+    mem_limit: 192m
+    oom_score_adj: 500
+    environment:
+      # kafka-topics.sh takes a 256 MB heap by default
+      KAFKA_HEAP_OPTS: -Xms32m -Xmx96m
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic notification.messages.requested --partitions 3 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic parsing.requests --partitions 3 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic parsing.results --partitions 3 --replication-factor 1
     depends_on:
@@ -157,11 +164,14 @@ services:
 
   auth-redis:
     image: redis:8-alpine
+    restart: unless-stopped
+    mem_limit: 32m
+    oom_score_adj: 500
     environment:
       REDISCLI_AUTH: ${AUTH_REDIS_PASSWORD:-admin}
     command: ["redis-server", "--requirepass", "${AUTH_REDIS_PASSWORD:-admin}"]
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${AUTH_REDIS_HOST_PORT:-6390}:6379"
     volumes:
       - auth-redis-data:/data
     networks:
@@ -169,11 +179,14 @@ services:
 
   risk-redis:
     image: redis:8-alpine
+    restart: unless-stopped
+    mem_limit: 32m
+    oom_score_adj: 500
     environment:
       REDISCLI_AUTH: ${RISK_REDIS_PASSWORD:-admin}
     command: ["redis-server", "--requirepass", "${RISK_REDIS_PASSWORD:-admin}"]
     ports:
-      - "127.0.0.1:6380:6379"
+      - "127.0.0.1:${RISK_REDIS_HOST_PORT:-6391}:6379"
     volumes:
       - risk-redis-data:/data
     networks:
@@ -181,8 +194,11 @@ services:
 
   auth-db:
     image: postgres:15
+    restart: unless-stopped
+    mem_limit: 128m
+    oom_score_adj: 500
     ports:
-      - "127.0.0.1:${AUTH_DB_HOST_PORT:-1234}:5432"
+      - "127.0.0.1:${AUTH_DB_HOST_PORT:-5440}:5432"
     volumes:
       - auth-db-data:/var/lib/postgresql/data
     environment:
@@ -199,12 +215,15 @@ services:
 
   risk-db:
     image: postgres:17
+    restart: unless-stopped
+    mem_limit: 128m
+    oom_score_adj: 500
     environment:
       POSTGRES_DB: risk_db
       POSTGRES_USER: ${RISK_DB_USER:-postgres}
       POSTGRES_PASSWORD: ${RISK_DB_PASSWORD:-admin}
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${RISK_DB_HOST_PORT:-5441}:5432"
     volumes:
       - risk-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -217,12 +236,15 @@ services:
 
   parsing-db:
     image: postgres:17
+    restart: unless-stopped
+    mem_limit: 128m
+    oom_score_adj: 500
     environment:
       POSTGRES_DB: parsing_db
       POSTGRES_USER: ${PARSING_DB_USER:-postgres}
       POSTGRES_PASSWORD: ${PARSING_DB_PASSWORD:-admin}
     ports:
-      - "127.0.0.1:5434:5432"
+      - "127.0.0.1:${PARSING_DB_HOST_PORT:-5442}:5432"
     volumes:
       - parsing-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -232,6 +254,18 @@ services:
       retries: 10
     networks:
       - backend
+
+  # Host nginx serves the frontend at https://89.30.197.37/ and passes /api/ to the gateway
+  # (/etc/nginx/snippets/projects/dv01.conf). The image is built for the root of the host: the Dockerfile of the frontend
+  # repo takes the base path / and an empty API URL by default, so the app calls the gateway on the host of the page.
+  # CI of the frontend repo pushes the image from main
+  frontend:
+    image: kekishev/stock-calculator-frontend:latest
+    restart: unless-stopped
+    mem_limit: 32m
+    oom_score_adj: 500
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-8095}:80"
 
 networks:
   backend:
@@ -244,4 +278,3 @@ volumes:
   kafka-data:
   parsing-db-data:
   risk-db-data:
-  notification-logs:
